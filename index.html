@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ストップモーション フレーム メーカー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body { background: #111827; }
+  canvas { cursor: crosshair; touch-action: none; }
+  .tool-active { background: #4f46e5; }
+  .tool-inactive { background: #374151; }
+  .tool-inactive:hover { background: #4b5563; }
+  input[type=color] { border: none; cursor: pointer; width: 2rem; height: 2rem; border-radius: 0.25rem; padding: 0; }
+  input[type=range] { accent-color: #818cf8; }
+</style>
+</head>
+<body class="text-gray-100 min-h-screen">
+<div class="max-w-5xl mx-auto px-3 py-3">
+  <h1 class="text-2xl font-bold text-center text-indigo-400 mb-1">ストップモーション フレーム メーカー</h1>
+  <p class="text-center text-gray-500 text-xs mb-3">コマ撮りアニメをCanvas上で作成。オニオンスキン対応。</p>
+
+  <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+    <!-- Left: Tools -->
+    <div class="bg-gray-800 rounded-xl p-3 flex flex-col gap-2">
+      <p class="text-xs text-gray-400 font-semibold">ツール</p>
+      <div class="flex flex-col gap-1">
+        <button id="tool-pen" onclick="setTool('pen')" class="tool-active px-3 py-1.5 rounded-lg text-xs font-bold">✏️ ペン</button>
+        <button id="tool-eraser" onclick="setTool('eraser')" class="tool-inactive px-3 py-1.5 rounded-lg text-xs font-bold">⬜ 消しゴム</button>
+        <button id="tool-fill" onclick="setTool('fill')" class="tool-inactive px-3 py-1.5 rounded-lg text-xs font-bold">🪣 塗りつぶし</button>
+      </div>
+
+      <p class="text-xs text-gray-400 font-semibold mt-1">色</p>
+      <input type="color" id="colorPicker" value="#ffffff" class="w-full h-8 rounded cursor-pointer">
+
+      <p class="text-xs text-gray-400 font-semibold mt-1">ブラシサイズ: <span id="brushSizeVal">4</span></p>
+      <input type="range" id="brushSize" min="1" max="30" value="4" oninput="document.getElementById('brushSizeVal').textContent=this.value">
+
+      <p class="text-xs text-gray-400 font-semibold mt-1">オニオンスキン</p>
+      <label class="flex items-center gap-2 text-xs cursor-pointer">
+        <input type="checkbox" id="onionSkin" checked class="accent-indigo-500">
+        前フレーム表示
+      </label>
+      <p class="text-xs text-gray-400 font-semibold mt-1">背景色</p>
+      <input type="color" id="bgColor" value="#1a1a2e" class="w-full h-8 rounded cursor-pointer" oninput="redrawMain()">
+
+      <button onclick="clearCanvas()" class="mt-2 px-3 py-1.5 bg-red-800 hover:bg-red-700 rounded-lg text-xs font-bold">フレームをクリア</button>
+    </div>
+
+    <!-- Center: Canvas -->
+    <div class="md:col-span-2 flex flex-col gap-2">
+      <canvas id="mainCanvas" width="400" height="300" class="w-full rounded-lg border border-gray-700"></canvas>
+
+      <!-- Playback -->
+      <div class="bg-gray-800 rounded-xl p-3 flex flex-wrap gap-2 items-center">
+        <button onclick="play()" id="playBtn" class="px-3 py-1.5 bg-green-700 hover:bg-green-600 rounded-lg text-xs font-bold">▶ 再生</button>
+        <button onclick="stopPlay()" class="px-3 py-1.5 bg-gray-600 hover:bg-gray-500 rounded-lg text-xs font-bold">■ 停止</button>
+        <label class="text-xs text-gray-400 ml-2">FPS: <span id="fpsVal">8</span></label>
+        <input type="range" id="fpsRange" min="1" max="24" value="8" class="w-20" oninput="document.getElementById('fpsVal').textContent=this.value">
+      </div>
+
+      <!-- Playback canvas -->
+      <canvas id="previewCanvas" width="400" height="300" class="w-full rounded-lg border border-indigo-900 hidden"></canvas>
+    </div>
+
+    <!-- Right: Frames -->
+    <div class="bg-gray-800 rounded-xl p-3 flex flex-col gap-2">
+      <div class="flex justify-between items-center">
+        <p class="text-xs text-gray-400 font-semibold">フレーム (<span id="frameCount">1</span>)</p>
+        <button onclick="addFrame()" class="px-2 py-1 bg-indigo-700 hover:bg-indigo-600 rounded text-xs font-bold">+ 追加</button>
+      </div>
+      <div id="frameList" class="flex flex-col gap-2 overflow-y-auto max-h-80"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const mainCanvas = document.getElementById('mainCanvas');
+const ctx = mainCanvas.getContext('2d');
+const previewCanvas = document.getElementById('previewCanvas');
+const pCtx = previewCanvas.getContext('2d');
+
+let frames = [];
+let currentFrame = 0;
+let tool = 'pen';
+let drawing = false;
+let lastX = 0, lastY = 0;
+let playInterval = null;
+
+function escapeHtml(str) {
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
+}
+
+function getBg() { return document.getElementById('bgColor').value; }
+
+function initFrame() {
+  const offscreen = document.createElement('canvas');
+  offscreen.width = 400; offscreen.height = 300;
+  const oc = offscreen.getContext('2d');
+  oc.fillStyle = getBg();
+  oc.fillRect(0, 0, 400, 300);
+  return offscreen.toDataURL();
+}
+
+function addFrame() {
+  saveCurrentFrame();
+  frames.push(initFrame());
+  currentFrame = frames.length - 1;
+  redrawMain();
+  renderFrameList();
+}
+
+function duplicateFrame(idx) {
+  saveCurrentFrame();
+  const copy = frames[idx];
+  frames.splice(idx + 1, 0, copy);
+  currentFrame = idx + 1;
+  redrawMain();
+  renderFrameList();
+}
+
+function deleteFrame(idx) {
+  if (frames.length <= 1) return;
+  frames.splice(idx, 1);
+  if (currentFrame >= frames.length) currentFrame = frames.length - 1;
+  redrawMain();
+  renderFrameList();
+}
+
+function selectFrame(idx) {
+  saveCurrentFrame();
+  currentFrame = idx;
+  redrawMain();
+  renderFrameList();
+}
+
+function saveCurrentFrame() {
+  frames[currentFrame] = mainCanvas.toDataURL();
+}
+
+function redrawMain() {
+  ctx.fillStyle = getBg();
+  ctx.fillRect(0, 0, 400, 300);
+  // Onion skin
+  if (document.getElementById('onionSkin').checked && currentFrame > 0) {
+    const img = new Image();
+    img.src = frames[currentFrame - 1];
+    img.onload = () => {
+      ctx.save();
+      ctx.globalAlpha = 0.3;
+      ctx.drawImage(img, 0, 0);
+      ctx.restore();
+      // Draw current frame on top
+      drawCurrentOnTop();
+    };
+    return;
+  }
+  drawCurrentOnTop();
+}
+
+function drawCurrentOnTop() {
+  const img = new Image();
+  img.src = frames[currentFrame];
+  img.onload = () => ctx.drawImage(img, 0, 0);
+}
+
+function clearCanvas() {
+  ctx.fillStyle = getBg();
+  ctx.fillRect(0, 0, 400, 300);
+  saveCurrentFrame();
+}
+
+function setTool(t) {
+  tool = t;
+  ['pen','eraser','fill'].forEach(x => {
+    document.getElementById('tool-'+x).className = x===t ? 'tool-active px-3 py-1.5 rounded-lg text-xs font-bold' : 'tool-inactive px-3 py-1.5 rounded-lg text-xs font-bold';
+  });
+}
+
+function getPos(e) {
+  const rect = mainCanvas.getBoundingClientRect();
+  const scaleX = 400 / rect.width;
+  const scaleY = 300 / rect.height;
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  return [(clientX - rect.left) * scaleX, (clientY - rect.top) * scaleY];
+}
+
+function floodFill(x, y, fillColor) {
+  const imgData = ctx.getImageData(0, 0, 400, 300);
+  const data = imgData.data;
+  const idx = (Math.floor(y) * 400 + Math.floor(x)) * 4;
+  const targetR = data[idx], targetG = data[idx+1], targetB = data[idx+2], targetA = data[idx+3];
+  const fc = parseInt(fillColor.slice(1), 16);
+  const fr = (fc >> 16) & 255, fg = (fc >> 8) & 255, fb = fc & 255;
+  if (targetR===fr && targetG===fg && targetB===fb) return;
+  const stack = [[Math.floor(x), Math.floor(y)]];
+  while (stack.length) {
+    const [px, py] = stack.pop();
+    if (px<0||px>=400||py<0||py>=300) continue;
+    const i = (py * 400 + px) * 4;
+    if (data[i]!==targetR||data[i+1]!==targetG||data[i+2]!==targetB||data[i+3]!==targetA) continue;
+    data[i]=fr; data[i+1]=fg; data[i+2]=fb; data[i+3]=255;
+    stack.push([px+1,py],[px-1,py],[px,py+1],[px,py-1]);
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+mainCanvas.addEventListener('mousedown', e => {
+  const [x, y] = getPos(e);
+  if (tool === 'fill') { floodFill(x, y, document.getElementById('colorPicker').value); saveCurrentFrame(); return; }
+  drawing = true; lastX = x; lastY = y;
+});
+mainCanvas.addEventListener('mousemove', e => {
+  if (!drawing) return;
+  const [x, y] = getPos(e);
+  const size = parseInt(document.getElementById('brushSize').value);
+  ctx.lineWidth = tool === 'eraser' ? size * 2 : size;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = tool === 'eraser' ? getBg() : document.getElementById('colorPicker').value;
+  ctx.beginPath();
+  ctx.moveTo(lastX, lastY);
+  ctx.lineTo(x, y);
+  ctx.stroke();
+  lastX = x; lastY = y;
+});
+mainCanvas.addEventListener('mouseup', () => { drawing = false; saveCurrentFrame(); });
+mainCanvas.addEventListener('mouseleave', () => { drawing = false; if (drawing) saveCurrentFrame(); });
+mainCanvas.addEventListener('touchstart', e => { e.preventDefault(); const [x,y]=getPos(e); drawing=true; lastX=x; lastY=y; });
+mainCanvas.addEventListener('touchmove', e => { e.preventDefault(); if(!drawing)return; const [x,y]=getPos(e); const size=parseInt(document.getElementById('brushSize').value); ctx.lineWidth=tool==='eraser'?size*2:size; ctx.lineCap='round'; ctx.strokeStyle=tool==='eraser'?getBg():document.getElementById('colorPicker').value; ctx.beginPath(); ctx.moveTo(lastX,lastY); ctx.lineTo(x,y); ctx.stroke(); lastX=x; lastY=y; });
+mainCanvas.addEventListener('touchend', () => { drawing=false; saveCurrentFrame(); });
+
+function renderFrameList() {
+  document.getElementById('frameCount').textContent = frames.length;
+  let html = '';
+  for (let i = 0; i < frames.length; i++) {
+    const active = i === currentFrame ? 'ring-2 ring-indigo-400' : '';
+    html += `<div class="bg-gray-700 rounded-lg p-1 cursor-pointer ${active}" onclick="selectFrame(${i})">
+      <img src="${escapeHtml(frames[i])}" alt="フレーム${i+1}" class="w-full rounded" style="image-rendering:pixelated">
+      <div class="flex justify-between items-center mt-1 px-1">
+        <span class="text-xs text-gray-400">#${i+1}</span>
+        <div class="flex gap-1">
+          <button onclick="event.stopPropagation();duplicateFrame(${i})" class="text-xs text-blue-400 hover:text-blue-300" aria-label="複製">⧉</button>
+          <button onclick="event.stopPropagation();downloadFrame(${i})" class="text-xs text-green-400 hover:text-green-300" aria-label="ダウンロード">↓</button>
+          <button onclick="event.stopPropagation();deleteFrame(${i})" class="text-xs text-red-400 hover:text-red-300" aria-label="削除">✕</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  document.getElementById('frameList').innerHTML = html;
+}
+
+function downloadFrame(idx) {
+  const a = document.createElement('a');
+  a.download = `frame-${String(idx+1).padStart(3,'0')}.png`;
+  a.href = frames[idx];
+  a.click();
+}
+
+let playIdx = 0;
+function play() {
+  stopPlay();
+  saveCurrentFrame();
+  previewCanvas.classList.remove('hidden');
+  const fps = parseInt(document.getElementById('fpsRange').value);
+  playIdx = 0;
+  playInterval = setInterval(() => {
+    const img = new Image();
+    img.src = frames[playIdx];
+    img.onload = () => { pCtx.clearRect(0,0,400,300); pCtx.drawImage(img,0,0); };
+    playIdx = (playIdx + 1) % frames.length;
+  }, 1000 / fps);
+}
+
+function stopPlay() {
+  if (playInterval) { clearInterval(playInterval); playInterval = null; }
+}
+
+// Init
+frames.push(initFrame());
+redrawMain();
+renderFrameList();
+</script>
+</body>
+</html>
